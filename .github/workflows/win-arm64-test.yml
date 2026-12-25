@@ -1,0 +1,62 @@
+# Fork-only: runs the release scripts for Windows on GitHub's runners. Not part of the pull request.
+name: win-arm64 test
+on:
+  push:
+    branches: [ci-test/win-arm64]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ p: x64, rid: win-x64 }, { p: x86, rid: win-x86 }, { p: arm64, rid: win-arm64 }]
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: .\.semaphore\build-dotnet-native.ps1 -Platform ${{ matrix.p }} -OutDir "$env:RUNNER_TEMP\native"
+      - run: python .semaphore/check-nupkg.py native ${{ matrix.rid }} "$env:RUNNER_TEMP\native\${{ matrix.rid }}\confluent_kafka.dll"
+      - uses: actions/upload-artifact@v4
+        with: { name: "native-${{ matrix.rid }}", path: "${{ runner.temp }}/native/${{ matrix.rid }}/confluent_kafka.dll" }
+      - uses: actions/upload-artifact@v4
+        with: { name: "header-${{ matrix.rid }}", path: "${{ runner.temp }}/native/${{ matrix.rid }}/confluent_kafka_bindings.h" }
+  pack:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - run: for r in win-x64 win-x86 win-arm64; do mkdir -p "$RUNNER_TEMP/natives/$r"; done
+      - uses: actions/download-artifact@v4
+        with: { name: native-win-x64, path: "${{ runner.temp }}/natives/win-x64" }
+      - uses: actions/download-artifact@v4
+        with: { name: native-win-x86, path: "${{ runner.temp }}/natives/win-x86" }
+      - uses: actions/download-artifact@v4
+        with: { name: native-win-arm64, path: "${{ runner.temp }}/natives/win-arm64" }
+      - run: sh .semaphore/pack-nupkg.sh "$RUNNER_TEMP/natives" "$RUNNER_TEMP/package" win-x64 win-x86 win-arm64
+      - uses: actions/upload-artifact@v4
+        with: { name: package, path: "${{ runner.temp }}/package/*.nupkg" }
+  test:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { p: x64, rid: win-x64, os: windows-2022 }
+          - { p: x86, rid: win-x86, os: windows-2022 }
+          - { p: arm64, rid: win-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - run: git submodule update --init --depth=1 kafka
+      - uses: actions/download-artifact@v4
+        with: { name: package, path: "${{ runner.temp }}/package" }
+      - uses: actions/download-artifact@v4
+        with: { name: "header-${{ matrix.rid }}", path: "${{ runner.temp }}/header" }
+      - shell: powershell
+        run: .\.semaphore\test-nupkg.ps1 -Platform ${{ matrix.p }} -PackageDir "$env:RUNNER_TEMP\package" -Header "$env:RUNNER_TEMP\header\confluent_kafka_bindings.h"
