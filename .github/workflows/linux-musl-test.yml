@@ -1,0 +1,60 @@
+# Fork-only: runs the release scripts for Linux on GitHub's runners. Not part of the pull request.
+name: linux-musl test
+on:
+  push:
+    branches: [ci-test/linux-musl]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-24.04, flag: "" }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm, flag: "" }
+          - { rid: linux-musl-x64, os: ubuntu-24.04, flag: "--musl" }
+          - { rid: linux-musl-arm64, os: ubuntu-24.04-arm, flag: "--musl" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh .semaphore/build-dotnet-native.sh ${{ matrix.flag }} /tmp/native
+      - uses: actions/upload-artifact@v4
+        with: { name: "native-${{ matrix.rid }}", path: "/tmp/native/${{ matrix.rid }}/libconfluent_kafka.so" }
+      - uses: actions/upload-artifact@v4
+        with: { name: "header-${{ matrix.rid }}", path: "/tmp/native/${{ matrix.rid }}/confluent_kafka_bindings.h" }
+  pack:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "native-*", path: /tmp/artifacts }
+      - run: |
+          for r in linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64; do
+            mkdir -p "/tmp/natives/$r" && cp "/tmp/artifacts/native-$r/libconfluent_kafka.so" "/tmp/natives/$r/"
+          done
+          sh .semaphore/pack-nupkg.sh /tmp/natives /tmp/package linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64
+      - uses: actions/upload-artifact@v4
+        with: { name: package, path: "/tmp/package/*.nupkg" }
+  test:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{ rid: linux-x64, os: ubuntu-24.04 }, { rid: linux-arm64, os: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: git submodule update --init --depth=1 kafka
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/download-artifact@v4
+        with: { name: package, path: /tmp/package }
+      - uses: actions/download-artifact@v4
+        with: { name: "header-${{ matrix.rid }}", path: /tmp/header }
+      - run: sh .semaphore/test-nupkg.sh /tmp/package /tmp/header/confluent_kafka_bindings.h /tmp/tested.sha256
