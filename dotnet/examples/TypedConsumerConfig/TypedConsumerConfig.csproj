@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The published package, not this repository's source: the adapter uses only the client's public API. -->
+  <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" Version="4.4.0-beta.1" />
+  </ItemGroup>
+
+  <!-- `dotnet build -p:Mistakes=true` compiles Mistakes.cs too, and is expected to fail. -->
+  <ItemGroup Condition="'$(Mistakes)' != 'true'">
+    <Compile Remove="Mistakes.cs" />
+  </ItemGroup>
+
+</Project>
